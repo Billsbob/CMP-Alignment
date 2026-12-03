@@ -1,0 +1,16 @@
+numpy
+scipy
+torch
+torchvision
+kornia
+tifffile
+zarr
+pydantic
+typer
+itk-elastix
+SimpleITK
+opencv-python
+matplotlib
+pytest
+pandas
+openpyxl

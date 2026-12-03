@@ -1,0 +1,13 @@
+paths:
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  mask_dir: "data/masks"
+  aligned_dir: "data/aligned"
+  debug_dir: "data/debug"
+  metadata_csv: "configs/metadata.csv"
+
+parameters:
+  target_pixel_size_um: 0.1
+  pyramid_levels: [1, 2, 4, 8, 16]
+  mask_threshold: 0.0
+  morphology_kernel_size: 15

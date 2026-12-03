@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "serial_align"
+version = "0.1.0"
+description = "Auto-alignment of serial sections stained with different probes"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+    "torch",
+    "torchvision",
+    "kornia",
+    "tifffile",
+    "zarr",
+    "pydantic",
+    "typer",
+    "itk-elastix",
+    "SimpleITK",
+    "opencv-python",
+    "matplotlib",
+    "pandas",
+    "openpyxl",
+    "pyyaml"
+]
+
+[project.scripts]
+serial-align = "serial_align.cli:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

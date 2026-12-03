@@ -1,0 +1,6 @@
+outputs/
+data/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.idea/

@@ -10,7 +10,8 @@ from pathlib import Path
 
 def test_parse_filename():
     meta = parse_filename("5738_24_EAK_20x_03_E.tif")
-    assert meta["bloc"] == "5738"
+    assert meta["series"] == "5738"
+    assert meta["slide"] == 24
     assert meta["objective"] == "20x"
     assert meta["well"] == 3
     assert meta["probe"] == "E"

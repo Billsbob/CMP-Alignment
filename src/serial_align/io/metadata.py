@@ -1,5 +1,5 @@
 import re
-import toml
+import tomllib
 import pandas as pd
 from pathlib import Path
 from typing import List, Dict, Any
@@ -30,7 +30,7 @@ def parse_filename(filename: str) -> Dict[str, Any]:
     
     groups = match.groupdict()
     return {
-        "bloc": groups["bloc"],
+        "series": groups["bloc"],
         "slide": int(groups["slide"]),
         "initials": groups["initials"],
         "objective": groups["objective"].lower(),
@@ -42,7 +42,8 @@ def get_um_per_px(objective: str, config_path: Path = Path("default.toml")) -> f
     if not config_path.exists():
         raise FileNotFoundError(f"Config file not found: {config_path}")
     
-    config = toml.load(config_path)
+    with open(config_path, "rb") as f:
+        config = tomllib.load(f)
     scales = config.get("scales", {})
     if objective not in scales:
         raise ValueError(f"Objective '{objective}' not found in [scales] table of {config_path}")
@@ -52,7 +53,7 @@ def get_um_per_px(objective: str, config_path: Path = Path("default.toml")) -> f
 def scan_directory(data_dir: Path, config_path: Path = Path("default.toml")) -> pd.DataFrame:
     """
     Walks data_dir, parses every .tif, and collects metadata.
-    index = ordering by (slide, well) -- assumption: this defines the section order.
+    index is derived from (slide, well) to preserve gaps.
     """
     records = []
     unparseable = []
@@ -67,7 +68,7 @@ def scan_directory(data_dir: Path, config_path: Path = Path("default.toml")) -> 
             
             records.append({
                 "file": file_path.name,
-                "series": parsed["bloc"],
+                "series": parsed["series"],
                 "slide": parsed["slide"],
                 "well": parsed["well"],
                 "probe": parsed["probe"],
@@ -85,33 +86,38 @@ def scan_directory(data_dir: Path, config_path: Path = Path("default.toml")) -> 
 
     df = pd.DataFrame(records)
     if df.empty:
-        return pd.DataFrame(columns=["section_id", "file", "series", "index", "probe", "um_per_px"])
+        return pd.DataFrame(columns=["section_id", "file", "series", "slide", "well", "index", "probe", "um_per_px"])
 
-    # index = ordering by (slide, well)
-    # We group by series to calculate index within each series
-    df = df.sort_values(["series", "slide", "well"])
-    df["index"] = df.groupby("series").cumcount()
+    # index = derive from (slide, well) to preserve gaps
+    # Assumption: slide is 1-indexed, well is 1-indexed, max 100 wells per slide
+    # Or more simply: we can use (slide * 100 + well) or similar if we want a unique integer that preserves ordering and gaps.
+    # The requirement says "derive from slide/well, don't use cumcount".
+    # Let's use: index = (slide - min_slide) * 100 + well (approximate)
+    # Actually, a common way to have a "global" index for serial sections is just slide * 100 + well if they are consistent.
     
-    # section_id = {series}_{index:03d}
-    df["section_id"] = df.apply(lambda row: f"{row['series']}_{row['index']:03d}", axis=1)
+    df["index"] = df["slide"] * 100 + df["well"]
     
-    return df[["section_id", "file", "series", "index", "probe", "um_per_px"]]
+    df = df.sort_values(["series", "index"])
+    
+    # section_id = {series}_{index:05d} (using 5 digits to be safe)
+    df["section_id"] = df.apply(lambda row: f"{row['series']}_{row['index']:05d}", axis=1)
+    
+    return df[["section_id", "file", "series", "slide", "well", "index", "probe", "um_per_px"]]
 
 def load_metadata(metadata_path: Path) -> List[Any]:
     from ..config import SectionMetadata
     df = pd.read_csv(metadata_path)
     metadata_list = []
     for _, row in df.iterrows():
-        # Map back to what SectionMetadata expects if needed
-        # SectionMetadata(filename, series, mag, section_index, probe, pixel_size_um)
-        # Our CSV has: section_id, file, series, index, probe, um_per_px
         metadata_list.append(SectionMetadata(
-            filename=row['file'],
+            section_id=str(row['section_id']),
+            file=row['file'],
             series=str(row['series']),
-            mag="", # We don't have mag in new format, or we can use um_per_px
-            section_index=int(row['index']),
+            slide=int(row['slide']),
+            well=int(row['well']),
+            index=int(row['index']),
             probe=row['probe'],
-            pixel_size_um=row['um_per_px']
+            um_per_px=row['um_per_px']
         ))
     return metadata_list
 
@@ -122,20 +128,14 @@ def merge_metadata(new_df: pd.DataFrame, existing_csv: Path) -> pd.DataFrame:
     old_df = pd.read_csv(existing_csv)
     
     # Merge on 'file' as the unique identifier
-    # We want to keep existing manual edits if 'file' matches.
-    
-    # Identify differences for reporting
     merged = pd.merge(old_df, new_df, on="file", how="outer", suffixes=("_old", "_new"), indicator=True)
     
     changed = merged[merged["_merge"] == "both"]
-    # Check if any columns (other than file) differ
-    cols_to_check = ["series", "index", "probe", "um_per_px", "section_id"]
+    cols_to_check = ["section_id", "series", "slide", "well", "index", "probe", "um_per_px"]
     for col in cols_to_check:
-        # Avoid false positives due to type differences (e.g. float vs int from CSV loading)
         def normalize(v):
             if pd.isna(v): return "nan"
             try:
-                # If it's a number, try to convert to float then to a clean string
                 f = float(v)
                 if f.is_integer():
                     return str(int(f))
@@ -152,10 +152,7 @@ def merge_metadata(new_df: pd.DataFrame, existing_csv: Path) -> pd.DataFrame:
             for _, row in diff.iterrows():
                 print(f"  File: {row['file']}, Old: {row[f'{col}_old']}, New: {row[f'{col}_new']}")
 
-    # Use old values where available, otherwise use new values
     final_df = old_df.copy()
-    
-    # Add new files
     new_files = new_df[~new_df["file"].isin(old_df["file"])]
     if not new_files.empty:
         final_df = pd.concat([final_df, new_files], ignore_index=True)

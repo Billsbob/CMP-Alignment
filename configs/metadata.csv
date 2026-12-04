@@ -1,4 +1,4 @@
-filename,pixel_size_um
-14164_02_EAK_20X_02_G,0.1
-14164_02_EAK_20X_03_E,0.1
-14164_02_EAK_20X_04_TT,0.1
+section_id,file,series,slide,well,index,probe,um_per_px
+5738_02401,5738_24_20x_01_E.tif,5738,24,1,2401,E,0.5
+5738_02402,5738_24_20x_02_TT.tif,5738,24,2,2402,TT,0.5
+5738_02403,5738_24_20x_03_E.tif,5738,24,3,2403,E,0.5

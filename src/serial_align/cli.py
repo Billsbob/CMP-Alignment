@@ -10,7 +10,7 @@ from .io.zarr_io import read_tiff, write_zarr_pyramid, load_zarr_level
 from .preprocess.rescale import rescale_to_pixel_size
 from .preprocess.masking import create_mask
 from .viz.debug import save_mask_debug
-from .baseline.elastix import register_pair
+from .baseline.registration import register_pair_full
 
 app = typer.Typer()
 logging.basicConfig(level=logging.INFO)
@@ -36,39 +36,42 @@ def ingest(
     raw_dir: Path = typer.Option(..., help="Directory with raw TIFF files"),
     metadata_csv: Path = typer.Option(..., help="Path to metadata CSV"),
     output_dir: Path = typer.Option(..., help="Directory for processed Zarr files"),
-    pixel_size: float = typer.Option(0.1, help="Target pixel size in um")
+    pixel_size: float = typer.Option(None, help="Target pixel size in um (defaults to native if None or < native)")
 ):
-    config = DatasetConfig(
-        raw_data_dir=raw_dir,
-        processed_data_dir=output_dir,
-        metadata_path=metadata_csv,
-        target_pixel_size_um=pixel_size
-    )
     metadata_list = load_metadata(metadata_csv)
     output_dir.mkdir(parents=True, exist_ok=True)
     
     for meta in metadata_list:
         # Try to find the file in raw_dir
-        input_path = raw_dir / meta.filename
+        input_path = raw_dir / meta.file
         if not input_path.exists():
-            # Try adding .tif if it's missing in metadata
-            if not meta.filename.lower().endswith(".tif"):
-                input_path = raw_dir / (meta.filename + ".tif")
-            
-            if not input_path.exists():
-                # Case sensitivity check for extension
-                input_path = raw_dir / (meta.filename + ".TIF")
-
-        if not input_path.exists():
-            logging.warning(f"File {meta.filename} not found in {raw_dir}. Skipping.")
+            logging.warning(f"File {meta.file} not found in {raw_dir}. Skipping.")
             continue
         
-        output_zarr_path = output_dir / f"{Path(input_path.name).stem}.zarr"
+        output_zarr_path = output_dir / f"{meta.section_id}.zarr"
         
-        logging.info(f"Ingesting {input_path.name}...")
+        logging.info(f"Ingesting {input_path.name} as {meta.section_id}...")
         image = read_tiff(input_path)
-        image = rescale_to_pixel_size(image, meta.pixel_size_um, config.target_pixel_size_um)
-        write_zarr_pyramid(image, output_zarr_path, config.pyramid_levels)
+        source_dtype = str(image.dtype)
+        
+        # Normalise bit depth to 0-255 scale
+        img_min = image.min()
+        img_max = image.max()
+        if img_max > img_min:
+            image = (image.astype(np.float32) - img_min) / (img_max - img_min) * 255.0
+        else:
+            image = image.astype(np.float32)
+        image = image.astype(np.uint8)
+
+        target_ps = pixel_size if pixel_size is not None else meta.um_per_px
+        if target_ps < meta.um_per_px:
+            logging.warning(f"Target pixel size {target_ps} is smaller than native {meta.um_per_px}. Using native.")
+            target_ps = meta.um_per_px
+        
+        image = rescale_to_pixel_size(image, meta.um_per_px, target_ps)
+        
+        pyramid_levels = [1, 2, 4, 8, 16]
+        write_zarr_pyramid(image, output_zarr_path, pyramid_levels, source_dtype)
 
 @app.command()
 def mask(
@@ -107,36 +110,47 @@ def mask(
 @app.command()
 def register_baseline(
     processed_dir: Path = typer.Option(..., help="Directory with processed Zarr files"),
-    mask_dir: Path = typer.Option(..., help="Directory with masks"),
+    metadata_csv: Path = typer.Option(..., help="Path to metadata CSV"),
     output_dir: Path = typer.Option(..., help="Directory for aligned images"),
-    series: str = typer.Option(..., help="Series ID to register (e.g. 5738_24)"),
-    level: str = typer.Option("4", help="Pyramid level to use for registration")
+    series: str = typer.Option(..., help="Series ID to register (e.g. 5738)"),
+    level: int = typer.Option(8, help="Pyramid level to use for registration"),
+    neighbors: int = typer.Option(2, help="Number of neighbors to register (default 2: i+1 and i+2)")
 ):
     output_dir.mkdir(parents=True, exist_ok=True)
+    metadata_list = load_metadata(metadata_csv)
+    # Filter by series and sort by index
+    series_meta = [m for m in metadata_list if str(m.series) == str(series)]
+    series_meta.sort(key=lambda m: m.index)
     
-    zarr_files = list(processed_dir.glob(f"{series}_*.zarr"))
-    zarr_files.sort(key=lambda p: parse_filename(p.name.replace(".zarr", ".tif"))["section_index"])
-    
-    if len(zarr_files) < 2:
-        logging.warning(f"Not enough sections found for series {series}")
+    if len(series_meta) < 2:
+        logging.warning(f"Not enough sections found for series {series}. Found: {len(series_meta)}")
+        # If it's a numeric mismatch or something, let's see what we HAVE
+        all_series = set(str(m.series) for m in metadata_list)
+        logging.info(f"Available series: {all_series}")
         return
 
-    # First section
-    fixed_path = zarr_files[0]
-    fixed_image = load_zarr_level(fixed_path, level)
-    cv2.imwrite(str(output_dir / f"{fixed_path.stem}_aligned.png"), np.clip(fixed_image, 0, 255).astype(np.uint8))
-    
-    for i in range(1, len(zarr_files)):
-        moving_path = zarr_files[i]
-        logging.info(f"Registering {moving_path.name} to {fixed_path.name}")
-        moving_image = load_zarr_level(moving_path, level)
+    for i in range(len(series_meta)):
+        fixed_meta = series_meta[i]
+        fixed_path = processed_dir / f"{fixed_meta.section_id}.zarr"
         
-        aligned_image, _ = register_pair(fixed_image, moving_image)
-        output_image = np.clip(aligned_image, 0, 255).astype(np.uint8)
-        cv2.imwrite(str(output_dir / f"{moving_path.stem}_aligned.png"), output_image)
-        
-        fixed_image = aligned_image
-        fixed_path = moving_path
+        for j in range(1, neighbors + 1):
+            if i + j >= len(series_meta):
+                break
+                
+            moving_meta = series_meta[i + j]
+            moving_path = processed_dir / f"{moving_meta.section_id}.zarr"
+            
+            logging.info(f"Registering {moving_meta.section_id} to {fixed_meta.section_id}")
+            
+            result = register_pair_full(
+                fixed_path=fixed_path,
+                moving_path=moving_path,
+                output_dir=output_dir / moving_meta.section_id,
+                pyramid_level=level,
+                fixed_id=fixed_meta.section_id,
+                moving_id=moving_meta.section_id
+            )
+            logging.info(f"Result for {moving_meta.section_id} vs {fixed_meta.section_id}: {result['status']}")
 
 if __name__ == "__main__":
     app()

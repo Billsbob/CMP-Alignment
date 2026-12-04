@@ -5,7 +5,7 @@ from serial_align.io.metadata import parse_filename, get_um_per_px
 def test_parse_filename():
     # Standard name
     parsed = parse_filename("5738_24_20x_03_E.tif")
-    assert parsed["bloc"] == "5738"
+    assert parsed["series"] == "5738"
     assert parsed["slide"] == 24
     assert parsed["objective"] == "20x"
     assert parsed["well"] == 3
@@ -14,7 +14,7 @@ def test_parse_filename():
 
     # Name with initials
     parsed = parse_filename("5738_24_AB_20x_03_E.tif")
-    assert parsed["bloc"] == "5738"
+    assert parsed["series"] == "5738"
     assert parsed["slide"] == 24
     assert parsed["initials"] == "AB"
     assert parsed["objective"] == "20x"

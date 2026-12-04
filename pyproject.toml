@@ -14,7 +14,7 @@ dependencies = [
     "torchvision",
     "kornia",
     "tifffile",
-    "zarr",
+    "zarr>=3",
     "pydantic",
     "typer",
     "itk-elastix",
@@ -22,8 +22,7 @@ dependencies = [
     "opencv-python",
     "matplotlib",
     "pandas",
-    "openpyxl",
-    "pyyaml"
+    "openpyxl"
 ]
 
 [project.scripts]
@@ -31,3 +30,7 @@ serial-align = "serial_align.cli:app"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: end-to-end tests (minutes)",
+    "rotation: synthetic rotation recovery",
+]

@@ -3,12 +3,14 @@ from typing import List, Optional
 from pathlib import Path
 
 class SectionMetadata(BaseModel):
-    filename: str
+    section_id: str
+    file: str
     series: str
-    mag: str
-    section_index: int
+    slide: int
+    well: int
+    index: int
     probe: str
-    pixel_size_um: float
+    um_per_px: float
 
 class DatasetConfig(BaseModel):
     raw_data_dir: Path

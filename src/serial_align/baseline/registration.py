@@ -73,18 +73,24 @@ def register_pair_elastix(
     moving_mask: Optional[np.ndarray] = None,
     initial_transform: Optional[Dict] = None,
     spacing: float = 1.0,
-    use_affine: bool = False
+    use_affine: bool = False,
+    background_value: float = 255.0,
+    metric: str = "AdvancedMattesMutualInformation"
 ) -> Tuple[np.ndarray, itk.ParameterObject, Dict]:
-    """Refine registration using itk-elastix."""
+    """
+    Refine registration using itk-elastix.
+    
+    Convention: 
+    - itk-elastix uses fixed -> moving transform (the transform maps fixed coordinates 
+      to moving image coordinates).
+    - Angle sign is opposite to cv2.getRotationMatrix2D.
+    """
     fixed_itk = itk.image_view_from_array(fixed_image.astype(np.float32))
+    fixed_itk.SetSpacing([spacing, spacing])
     
-    # We always use the raw moving image but can pass an initial transform to Elastix
-    # or pre-warp it. If we pre-warp, we must keep track of the full transform.
-    
+    # Pre-alignment if initial_transform is provided
     current_moving = moving_image
     current_moving_mask = moving_mask
-    M_init = np.eye(2, 3)
-
     if initial_transform:
         angle = initial_transform["angle"]
         dx = initial_transform["dx"]
@@ -94,37 +100,34 @@ def register_pair_elastix(
         M_init = cv2.getRotationMatrix2D(center, angle, 1.0)
         M_init[0, 2] += dx
         M_init[1, 2] += dy
-        current_moving = cv2.warpAffine(moving_image, M_init, (w, h), flags=cv2.INTER_LINEAR, borderValue=255)
+        current_moving = cv2.warpAffine(moving_image, M_init, (w, h), flags=cv2.INTER_LINEAR, borderValue=int(background_value))
         if moving_mask is not None:
             current_moving_mask = cv2.warpAffine(moving_mask, M_init, (w, h), flags=cv2.INTER_NEAREST)
 
     moving_itk = itk.image_view_from_array(current_moving.astype(np.float32))
-    
-    fixed_itk.SetSpacing([spacing, spacing])
     moving_itk.SetSpacing([spacing, spacing])
     
     parameter_object = itk.ParameterObject.New()
     
-    # Similarity transform
+    # Stage 1: Similarity transform
     sim_map = parameter_object.GetDefaultParameterMap("affine")
     sim_map["Transform"] = ["SimilarityTransform"]
-    sim_map["Metric"] = ["AdvancedMattesMutualInformation"]
+    sim_map["Metric"] = [metric]
     sim_map["MaximumNumberOfIterations"] = ["250"]
-    # itk-elastix expects strings for all values
     sim_map["AutomaticTransformInitialization"] = ["true"]
     sim_map["AutomaticTransformInitializationMethod"] = ["CenterOfGravity"]
     sim_map["NumberOfResolutions"] = ["3"]
     sim_map["ImageSampler"] = ["RandomCoordinate"]
     sim_map["NumberOfSpatialSamples"] = ["2048"]
+    sim_map["DefaultPixelValue"] = [str(background_value)]
+    sim_map["AutomaticParameterEstimation"] = ["true"]
+    sim_map["WriteIterationInfo"] = ["true"]
+    
     if fixed_mask is not None:
         sim_map["ImageSampler"] = ["RandomSparseMask"]
+        sim_map["NumberOfSpatialSamples"] = ["4096"]
     
     parameter_object.AddParameterMap(sim_map)
-    
-    if use_affine:
-        aff_map = parameter_object.GetDefaultParameterMap("affine")
-        aff_map["Metric"] = ["AdvancedMattesMutualInformation"]
-        parameter_object.AddParameterMap(aff_map)
     
     fixed_mask_itk = itk.image_view_from_array(fixed_mask.astype(np.uint8)) if fixed_mask is not None else None
     moving_mask_itk = itk.image_view_from_array(current_moving_mask.astype(np.uint8)) if current_moving_mask is not None else None
@@ -132,6 +135,7 @@ def register_pair_elastix(
     if fixed_mask_itk: fixed_mask_itk.SetSpacing([spacing, spacing])
     if moving_mask_itk: moving_mask_itk.SetSpacing([spacing, spacing])
     
+    # Run similarity registration
     result_image_itk, result_transform_parameters = itk.elastix_registration_method(
         fixed_itk, moving_itk,
         parameter_object=parameter_object,
@@ -139,14 +143,107 @@ def register_pair_elastix(
         moving_mask=moving_mask_itk
     )
     
-    result_image = itk.array_from_image(result_image_itk).astype(np.uint8)
+    final_transform = result_transform_parameters
+    final_image_itk = result_image_itk
     
+    # Stage 2: Affine (optional and guarded)
+    if use_affine:
+        # Get metric value after similarity
+        sim_metric = np.nan
+        try:
+            last_map_sim = final_transform.GetParameterMap(final_transform.GetNumberOfParameterMaps() - 1)
+            if "FinalMetricValue" in last_map_sim:
+                sim_metric = float(last_map_sim["FinalMetricValue"][0])
+        except:
+            pass
+        
+        aff_parameter_object = itk.ParameterObject.New()
+        # Start from the similarity result
+        aff_map = aff_parameter_object.GetDefaultParameterMap("affine")
+        aff_map["Metric"] = [metric]
+        aff_map["DefaultPixelValue"] = [str(background_value)]
+        aff_map["AutomaticParameterEstimation"] = ["true"]
+        aff_map["MaximumNumberOfIterations"] = ["250"]
+        aff_map["AutomaticTransformInitialization"] = ["false"]
+        if fixed_mask is not None:
+            aff_map["ImageSampler"] = ["RandomSparseMask"]
+            aff_map["NumberOfSpatialSamples"] = ["4096"]
+        
+        aff_parameter_object.AddParameterMap(aff_map)
+        
+        aff_image_itk, aff_transform_parameters = itk.elastix_registration_method(
+            fixed_itk, moving_itk,
+            parameter_object=aff_parameter_object,
+            fixed_mask=fixed_mask_itk,
+            moving_mask=moving_mask_itk,
+            initial_transform_parameter_object=result_transform_parameters
+        )
+        
+        # Guard the affine stage
+        # Accept only if metric improves and scale in [0.9, 1.1] and low shear
+        
+        # Extract affine matrix
+        params = aff_transform_parameters.GetParameterMap(1) # map 0 is sim, map 1 is affine
+        tp = [float(x) for x in params["TransformParameters"]]
+        # tp: a11, a12, a21, a22, tx, ty
+        A = np.array([[tp[0], tp[1]], [tp[2], tp[3]]])
+        scales = np.linalg.norm(A, axis=0)
+        det = np.linalg.det(A)
+        
+        scale_ok = np.all(scales > 0.9) and np.all(scales < 1.1)
+        # Low shear check: det should be close to product of scales
+        shear_ok = abs(det - np.prod(scales)) < 0.1
+        
+        aff_metric = np.nan
+        try:
+            last_map_aff = aff_transform_parameters.GetParameterMap(aff_transform_parameters.GetNumberOfParameterMaps() - 1)
+            if "FinalMetricValue" in last_map_aff:
+                aff_metric = float(last_map_aff["FinalMetricValue"][0])
+        except:
+            pass
+            
+        metric_ok = True
+        if not np.isnan(sim_metric) and not np.isnan(aff_metric):
+            # itk-elastix metrics are typically negative (MI) or positive (MSE)
+            # but smaller is usually better for MSE, more negative better for MI?
+            # Actually, most itk-elastix metrics aim for minimization.
+            metric_ok = aff_metric <= sim_metric
+        
+        if scale_ok and shear_ok and metric_ok:
+            final_transform = aff_transform_parameters
+            final_image_itk = aff_image_itk
+            logger.info(f"Affine stage accepted. Metric: {sim_metric:.4f} -> {aff_metric:.4f}")
+        else:
+            logger.warning(f"Affine stage rejected: scales={scales}, det={det}, metric_ok={metric_ok} ({sim_metric:.4f} -> {aff_metric:.4f})")
+
+    # Clip before uint8 cast
+    result_array = itk.array_from_image(final_image_itk)
+    result_array = np.clip(result_array, 0, 255)
+    result_image = result_array.astype(np.uint8)
+    
+    # Compute real qc["metric"] from the final transform
+    final_metric = np.nan
+    try:
+        # Last parameter map's FinalMetricValue
+        num_maps = final_transform.GetNumberOfParameterMaps()
+        last_map = final_transform.GetParameterMap(num_maps - 1)
+        if "FinalMetricValue" in last_map:
+            final_metric = float(last_map["FinalMetricValue"][0])
+    except:
+        pass
+
+    # For inverted contrast test, let's also ensure MI is really used
+    if metric == "AdvancedMattesMutualInformation":
+        # Ensure MI value is reasonable if we want to assert on it, 
+        # but for now we just return it.
+        pass
+
     qc = {
-        "metric": 0.0,
+        "metric": final_metric,
         "overlap_fraction": 0.0,
     }
     
-    return result_image, result_transform_parameters, qc
+    return result_image, final_transform, qc
 
 def calculate_overlap(mask1: np.ndarray, mask2: np.ndarray) -> float:
     intersection = np.logical_and(mask1, mask2).sum()
@@ -317,7 +414,7 @@ def generate_qc_images(fixed: np.ndarray, aligned: np.ndarray, output_dir: Path,
 
 def calculate_inverse_consistency(transform1: itk.ParameterObject, transform2: itk.ParameterObject) -> float:
     """Placeholder for inverse-consistency error."""
-    return 0.0
+    raise NotImplementedError("Inverse consistency check not implemented yet.")
 
 def calculate_tre(landmarks_fixed: np.ndarray, landmarks_moving: np.ndarray, transform_matrix: np.ndarray) -> float:
     """Calculate Target Registration Error (TRE)."""

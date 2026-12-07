@@ -38,9 +38,17 @@ def test_valid_images(test_data):
     
     assert len(features_df) == 3
     assert len(failures_df) == 0
-    assert "image_id" in features_df.columns
-    for col in ["tissue_fraction", "bg_level"]:
-        assert col in features_df.columns
+    
+    # Check column order
+    from probe_atlas.features_overview import FEATURE_NAMES
+    expected_cols = ["image_id", "original_dtype", "bits_per_channel", "n_channels"] + FEATURE_NAMES
+    assert list(features_df.columns) == expected_cols
+    
+    # Check uint16 test image (id3)
+    id3_row = features_df[features_df.image_id == "id3"].iloc[0]
+    assert id3_row.bits_per_channel == 16
+    assert id3_row.n_channels == 1
+    assert id3_row.original_dtype == "uint16"
 
 def test_missing_file(test_data):
     manifest, data_dir = test_data
@@ -89,3 +97,29 @@ def test_save_table(test_data, tmp_path):
     df_read = pd.read_csv(save_path)
     assert df_read.shape == features_df.shape
     assert list(df_read.columns) == list(features_df.columns)
+
+def test_rgb_image(tmp_path):
+    data_dir = tmp_path / "data_rgb"
+    data_dir.mkdir()
+    path = data_dir / "rgb.tif"
+    
+    # Add a test with an RGB uint8 TIFF (400x300x3, background (240,240,240), dark rectangle (80,80,80))
+    # Note: shape in create_test_image is (h, w), but description says 400x300x3 which usually means WxHxC.
+    # tifffile/numpy expects (H, W, C).
+    img = np.full((300, 400, 3), 240, dtype=np.uint8)
+    img[80:180, 80:180] = 80 # Just some rectangle
+    tifffile.imwrite(path, img)
+    
+    manifest = pd.DataFrame([
+        {"image_id": "rgb_id", "file": "rgb.tif", "um_per_px": 1.0},
+    ])
+    
+    features_df, failures_df = build_overview_table(manifest, data_dir, 1.0)
+    
+    assert len(failures_df) == 0
+    assert len(features_df) == 1
+    row = features_df.iloc[0]
+    assert row.image_id == "rgb_id"
+    assert row.n_channels == 3
+    assert row.original_dtype == "uint8"
+    assert row.bits_per_channel == 8

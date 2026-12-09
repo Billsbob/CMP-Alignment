@@ -67,3 +67,47 @@ def test_save_overlay_mismatched_shapes(tmp_path):
     
     with pytest.raises(ValueError, match="Image and mask must have the same shape"):
         save_overlay(image, mask, output_path)
+
+def test_save_overlay_flagged(tmp_path):
+    # 1. Rectangle mask plus a separate flagged rectangle: 
+    # the output PNG contains pure yellow pixels (0,255,255 in BGR).
+    h, w = 400, 600
+    image = np.zeros((h, w), dtype=np.float32)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    flagged = np.zeros((h, w), dtype=np.uint8)
+    
+    mask[100:200, 100:200] = 255
+    flagged[250:350, 250:350] = 255
+    
+    output_path = tmp_path / "flagged.png"
+    save_overlay(image, mask, output_path, flagged=flagged)
+    
+    img_back = cv2.imread(str(output_path))
+    has_yellow = np.any(np.all(img_back == [0, 255, 255], axis=-1))
+    assert has_yellow
+
+def test_save_overlay_flagged_none(tmp_path):
+    # 2. flagged=None gives output with no pure yellow pixels.
+    h, w = 400, 600
+    image = np.zeros((h, w), dtype=np.float32)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    
+    mask[100:200, 100:200] = 255
+    
+    output_path = tmp_path / "no_flagged.png"
+    save_overlay(image, mask, output_path, flagged=None)
+    
+    img_back = cv2.imread(str(output_path))
+    has_yellow = np.any(np.all(img_back == [0, 255, 255], axis=-1))
+    assert not has_yellow
+
+def test_save_overlay_flagged_diff_shape(tmp_path):
+    # 3. flagged with a different shape raises ValueError.
+    h, w = 400, 600
+    image = np.zeros((h, w), dtype=np.float32)
+    mask = np.zeros((h, w), dtype=np.uint8)
+    flagged = np.zeros((h + 1, w), dtype=np.uint8)
+    
+    output_path = tmp_path / "fail_flagged.png"
+    with pytest.raises(ValueError, match="flagged must have the same shape as image."):
+        save_overlay(image, mask, output_path, flagged=flagged)

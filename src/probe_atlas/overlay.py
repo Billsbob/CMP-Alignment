@@ -2,9 +2,11 @@ import numpy as np
 import cv2
 from pathlib import Path
 
-def save_overlay(image: np.ndarray, mask: np.ndarray, path: Path, max_side: int = 1200) -> None:
+def save_overlay(image: np.ndarray, mask: np.ndarray, path: Path, max_side: int = 1200, flagged: np.ndarray = None) -> None:
     if image.shape != mask.shape:
         raise ValueError("Image and mask must have the same shape.")
+    if flagged is not None and image.shape != flagged.shape:
+        raise ValueError("flagged must have the same shape as image.")
     if image.dtype != np.float32:
         raise ValueError("Image must be float32.")
     if mask.dtype != np.uint8:
@@ -29,6 +31,10 @@ def save_overlay(image: np.ndarray, mask: np.ndarray, path: Path, max_side: int 
     # Draw them in red (0,0,255) with thickness = max(2, int(max(h, w) / 400))
     thickness = max(2, int(max(h, w) / 400))
     cv2.drawContours(img_bgr, contours, -1, (0, 0, 255), thickness)
+
+    if flagged is not None:
+        f_contours, _ = cv2.findContours(flagged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(img_bgr, f_contours, -1, (0, 255, 255), thickness)
     
     # Downscale so the longest side equals max_side using cv2.INTER_AREA. Never upscale.
     if max(h, w) > max_side:

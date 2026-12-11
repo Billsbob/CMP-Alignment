@@ -19,9 +19,12 @@ for _, row in df.iterrows():
     mask = create_mask(img)
     bg = mask_stats(img, mask)["bg_level"]
     walls = find_walls(img, bg)
+    from probe_atlas.wellfit import fit_well_circle  # (put this import at the top)
+    fit = fit_well_circle(walls)
     removed = (((mask > 0) & (walls > 0)).astype(np.uint8)) * 255
     save_overlay(img, mask, OUT / f"{row['image_id']}.png", flagged=removed)
-    rows.append({"image_id": row["image_id"],
-                 "wall_fraction_of_mask_removed": float((removed > 0).sum() / max((mask > 0).sum(), 1))})
+    rows.append({"image_id": row["image_id"], "circle_ok": fit["ok"], "circle_reason": fit["reason"], "arc_deg": fit["arc_deg"],
+"r_mm": fit["r"] * 2.0 / 1000.0,      # 2.0 = the target um/px used above
+                 "wall_fraction_of_mask_removed": float((removed > 0).sum() / max((mask > 0).sum(), 1)), })
     print(rows[-1])
 pd.DataFrame(rows).to_csv(OUT / "wall_report.csv", index=False)

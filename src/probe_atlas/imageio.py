@@ -3,6 +3,32 @@ import tifffile
 import cv2
 from pathlib import Path
 
+def _read_palette_tiff(path: Path):
+    """If the TIFF is an indexed-colour (palette) image, return (mono, info), otherwise None.
+
+    Each palette entry is converted to luminance (0.299 R + 0.587 G + 0.114 B) on a 0-255 scale, then
+    the image indices are looked up in that table. A gray ramp therefore comes out as its gray values,
+    and a coloured palette is handled like an RGB image.
+    """
+    with tifffile.TiffFile(path) as t:
+        page = t.pages[0]
+        if int(page.photometric) != 3 or page.colormap is None:      # 3 = PALETTE in the TIFF spec
+            return None
+        idx = np.squeeze(page.asarray())
+        cmap = np.asarray(page.colormap, dtype=np.float64)          # shape (3, 2**bits), values 0..65535
+    if idx.ndim != 2:
+        raise ValueError(f"unexpected palette image shape {idx.shape}")
+    lut = ((0.299 * cmap[0] + 0.587 * cmap[1] + 0.114 * cmap[2]) * (255.0 / 65535.0)).astype(np.float32)
+    if int(idx.max()) >= len(lut):
+        raise ValueError("palette index outside the colormap")
+    mono = np.clip(np.rint(lut[idx]), 0, 255).astype(np.float32)
+    is_gray = bool(np.allclose(cmap[0], cmap[1], atol=257) and np.allclose(cmap[1], cmap[2], atol=257))
+    info = {"original_dtype": str(idx.dtype), "bits_per_channel": int(idx.dtype.itemsize * 8),
+            "n_channels": 1 if is_gray else 3, "height": int(idx.shape[0]), "width": int(idx.shape[1]),
+            "indexed": True}
+    return mono, info
+
+
 def _load_raw(path: Path):
     """Return (array, channel_order). channel_order is "rgb" for tifffile, "bgr" for cv2."""
     ext = path.suffix.lower()
@@ -21,6 +47,10 @@ def read_image_with_info(path: Path):
     """Return (mono, info). mono: 2-D float32 of whole numbers 0-255 (as an 8-bit mono image would be).
     info: original_dtype, bits_per_channel, n_channels, height, width."""
     path = Path(path)
+    if path.suffix.lower() in (".tif", ".tiff"):
+        palette = _read_palette_tiff(path)
+        if palette is not None:
+            return palette
     arr, order = _load_raw(path)
     if arr.ndim == 3:
         if arr.shape[2] in (3, 4):

@@ -1,7 +1,9 @@
 import pandas as pd
+import numpy as np
 from pathlib import Path
 from .imageio import read_image_with_info, resample_to_um_per_px
-from .mask import create_mask
+from .mask import create_mask, mask_stats
+from .walls import find_walls
 from .features_overview import overview_features, FEATURE_NAMES
 
 def build_overview_table(manifest: pd.DataFrame, data_dir: Path, target_um_per_px: float) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -21,7 +23,17 @@ def build_overview_table(manifest: pd.DataFrame, data_dir: Path, target_um_per_p
             
             # c. mask
             stage = "mask"
-            mask = create_mask(img)
+            source_type = row.source_type if "source_type" in row and pd.notna(row.source_type) else ""
+            nodata = 254.0 if str(source_type).strip().lower() == "photomerge" else None
+            mask = create_mask(img, nodata_value=nodata)                         # stage name "mask"
+
+            # new stage, name "walls":
+            stage = "walls"
+            bg = mask_stats(img, mask, nodata_value=nodata)["bg_level"]
+            walls = find_walls(img, bg)
+            removed = (mask > 0) & (walls > 0)
+            wall_fraction = float(removed.sum() / max((mask > 0).sum(), 1))
+            mask = np.where(removed, 0, mask).astype(np.uint8)
             
             # d. features
             stage = "features"
@@ -32,6 +44,7 @@ def build_overview_table(manifest: pd.DataFrame, data_dir: Path, target_um_per_p
                 "original_dtype": info["original_dtype"],
                 "bits_per_channel": info["bits_per_channel"],
                 "n_channels": info["n_channels"],
+                "wall_fraction": wall_fraction,
                 **feats
             })
             print(f"{image_id} ok")
@@ -41,7 +54,7 @@ def build_overview_table(manifest: pd.DataFrame, data_dir: Path, target_um_per_p
             print(f"{image_id} FAILED {stage}")
             
     features_df = pd.DataFrame(features_list)
-    cols = ["image_id", "original_dtype", "bits_per_channel", "n_channels"] + FEATURE_NAMES
+    cols = ["image_id", "original_dtype", "bits_per_channel", "n_channels", "wall_fraction"] + FEATURE_NAMES
     if features_df.empty:
         features_df = pd.DataFrame(columns=cols)
     else:

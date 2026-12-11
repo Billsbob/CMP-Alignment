@@ -41,7 +41,7 @@ def test_valid_images(test_data):
     
     # Check column order
     from probe_atlas.features_overview import FEATURE_NAMES
-    expected_cols = ["image_id", "original_dtype", "bits_per_channel", "n_channels"] + FEATURE_NAMES
+    expected_cols = ["image_id", "original_dtype", "bits_per_channel", "n_channels", "wall_fraction"] + FEATURE_NAMES
     assert list(features_df.columns) == expected_cols
     
     # Check uint16 test image (id3)
@@ -97,6 +97,70 @@ def test_save_table(test_data, tmp_path):
     df_read = pd.read_csv(save_path)
     assert df_read.shape == features_df.shape
     assert list(df_read.columns) == list(features_df.columns)
+
+def create_scene_tiff(path: Path, with_wall: bool):
+    import cv2
+    rng = np.random.default_rng(0)
+    img = 240.0 + rng.normal(0, 1.0, (600, 800))
+    img[200:400, 250:600] = 150 + rng.normal(0, 12, (200, 350))
+    if with_wall:
+        w = np.zeros((600, 800), dtype=np.float32)
+        cv2.circle(w, (0, 0), 160, 1.0, -1)
+        w = cv2.GaussianBlur(w, (0, 0), 13)
+        img = img * (1 - w) + 60 * w + rng.normal(0, 1.5, (600, 800)) * w
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    tifffile.imwrite(path, img)
+
+def test_walls_stage_A(tmp_path):
+    # Test A (with_wall=True; manifest um_per_px 0.5, target 0.5): wall_fraction is between 0.15 and 0.30,
+    # and tissue_fraction is below 0.19.
+    data_dir = tmp_path / "data_a"
+    data_dir.mkdir()
+    path = data_dir / "scene_a.tif"
+    create_scene_tiff(path, with_wall=True)
+    
+    manifest = pd.DataFrame([
+        {"image_id": "id_a", "file": "scene_a.tif", "um_per_px": 0.5}
+    ])
+    
+    features_df, failures_df = build_overview_table(manifest, data_dir, 0.5)
+    assert len(failures_df) == 0
+    row = features_df.iloc[0]
+    assert 0.15 <= row.wall_fraction <= 0.30
+    assert row.tissue_fraction < 0.19
+
+def test_walls_stage_B(tmp_path):
+    # Test B (with_wall=False): wall_fraction == 0.0 and tissue_fraction is between 0.13 and 0.19.
+    data_dir = tmp_path / "data_b"
+    data_dir.mkdir()
+    path = data_dir / "scene_b.tif"
+    create_scene_tiff(path, with_wall=False)
+    
+    manifest = pd.DataFrame([
+        {"image_id": "id_b", "file": "scene_b.tif", "um_per_px": 0.5}
+    ])
+    
+    features_df, failures_df = build_overview_table(manifest, data_dir, 0.5)
+    assert len(failures_df) == 0
+    row = features_df.iloc[0]
+    assert row.wall_fraction == 0.0
+    assert 0.13 <= row.tissue_fraction <= 0.19
+
+def test_walls_stage_C(tmp_path):
+    # Test C: a manifest without a source_type column still works.
+    data_dir = tmp_path / "data_c"
+    data_dir.mkdir()
+    path = data_dir / "scene_c.tif"
+    create_scene_tiff(path, with_wall=False)
+    
+    # Manifest WITHOUT source_type
+    manifest = pd.DataFrame([
+        {"image_id": "id_c", "file": "scene_c.tif", "um_per_px": 0.5}
+    ])
+    
+    features_df, failures_df = build_overview_table(manifest, data_dir, 0.5)
+    assert len(failures_df) == 0
+    assert len(features_df) == 1
 
 def test_rgb_image(tmp_path):
     data_dir = tmp_path / "data_rgb"

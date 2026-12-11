@@ -139,3 +139,47 @@ def test_resample_equal_sizes_return_same():
     img = np.random.rand(10, 10).astype(np.float32)
     result = resample_to_um_per_px(img, 0.5, 0.5)
     assert result is img
+
+
+def test_palette_tiff(tmp_path):
+    idx = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    path = tmp_path / "palette.tif"
+
+    # a. Gray ramp palette
+    cmap = np.tile((np.arange(256) * 257).astype(np.uint16), (3, 1))
+    tifffile.imwrite(path, idx, photometric="palette", colormap=cmap)
+    mono, info = read_image_with_info(path)
+    assert np.allclose(mono, idx.astype(np.float32))
+    assert info["indexed"] is True
+    assert info["n_channels"] == 1
+
+    # b. Reversed gray ramp
+    tifffile.imwrite(path, idx, photometric="palette", colormap=cmap[:, ::-1].copy())
+    mono = read_image(path)
+    assert np.allclose(mono, 255.0 - idx.astype(np.float32))
+
+    # c. Gray ramp with last entry modified
+    cmap3 = cmap.copy()
+    cmap3[:, 255] = 254 * 257
+    tifffile.imwrite(path, idx, photometric="palette", colormap=cmap3)
+    mono = read_image(path)
+    assert mono.max() == 254
+    assert np.allclose(mono.flatten()[:255], idx.flatten()[:255].astype(np.float32))
+
+    # d. Colour palette
+    cmap_color = np.zeros((3, 256), dtype=np.uint16)
+    cmap_color[0, 0] = 65535  # red
+    cmap_color[2, 1] = 65535  # blue
+    tifffile.imwrite(path, idx, photometric="palette", colormap=cmap_color)
+    mono, info = read_image_with_info(path)
+    # 0.299 * 255 + 0.587 * 0 + 0.114 * 0 = 76.245 -> 76
+    # 0.299 * 0 + 0.587 * 0 + 0.114 * 255 = 29.07 -> 29
+    assert mono[0, 0] == 76
+    assert mono[0, 1] == 29
+    assert info["n_channels"] == 3
+
+    # e. Plain uint8 TIFF
+    path_plain = tmp_path / "plain.tif"
+    tifffile.imwrite(path_plain, idx)
+    mono = read_image(path_plain)
+    assert np.allclose(mono, idx.astype(np.float32))
